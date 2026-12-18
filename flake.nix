@@ -27,18 +27,31 @@
       );
   in {
     devShells = forEachSupportedSystem ({pkgs}: let
+      # Refuse to build from a ZMK copy other than the locked zmk-src input.
+      checkZmkSrc = ''
+        if [ "$(cat "$ZMK_DIR/.zmk-src" 2>/dev/null)" != "${zmk-src}" ]; then
+          echo "$ZMK_DIR does not match the locked ZMK source; run zmk-setup first." >&2
+          exit 1
+        fi
+      '';
       zmk-setup = pkgs.writeShellScriptBin "zmk-setup" ''
         set -e
-        if [ ! -d "$ZMK_DIR" ]; then
-          echo "Seeding ZMK source into $ZMK_DIR from Nix store ..."
-          cp -r ${zmk-src} "$ZMK_DIR"
-          chmod -R u+w "$ZMK_DIR"
-        fi
-        echo "Initialising west workspace in $ZMK_DIR ..."
+        # Sync the locked ZMK source on every run, so a flake update reaches
+        # the build. West-managed directories and build output are kept.
+        echo "Syncing ZMK source into $ZMK_DIR from Nix store ..."
+        mkdir -p "$ZMK_DIR"
+        ${pkgs.rsync}/bin/rsync -a --delete --chmod=u+w \
+          --exclude=/.west --exclude=/zephyr --exclude=/modules \
+          --exclude=/optional --exclude=/app/build --exclude=/.zmk-src \
+          ${zmk-src}/ "$ZMK_DIR/"
         cd "$ZMK_DIR"
-        west init -l app
+        if [ ! -d .west ]; then
+          echo "Initialising west workspace in $ZMK_DIR ..."
+          west init -l app
+        fi
         west update
         west zephyr-export
+        echo "${zmk-src}" > .zmk-src
       '';
       zmk-clean = pkgs.writeShellScriptBin "zmk-clean" ''
         echo "Removing $ZMK_DIR/app/build ..."
@@ -52,6 +65,7 @@
       '';
       zmk-build = pkgs.writeShellScriptBin "zmk-build" ''
         set -e
+        ${checkZmkSrc}
         side=''${1:-left}
         out_dir="$(pwd)"
         echo "Building lily58_''${side} ..."
@@ -65,6 +79,7 @@
       '';
       zmk-build-settings-reset = pkgs.writeShellScriptBin "zmk-build-settings-reset" ''
         set -e
+        ${checkZmkSrc}
         out_dir="$(pwd)"
         echo "Building lily58 settings reset firmware..."
         cd "$ZMK_DIR/app"
@@ -112,7 +127,7 @@
           echo "  ZMK_DIR    = $ZMK_DIR"
           echo "  ZMK_CONFIG = $ZMK_CONFIG"
           echo
-          echo "  zmk-setup               — one-time west workspace initialisation"
+          echo "  zmk-setup               — set up or refresh the west workspace (run after a flake update)"
           echo "  zmk-build [left|right]  — build Lily58 firmware (default: left)"
           echo "  zmk-clean               — remove build artifacts"
           echo "  zmk-purge               — remove entire ZMK workspace (frees disk space; requires zmk-setup to rebuild)"
